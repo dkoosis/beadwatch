@@ -2,7 +2,7 @@ module github.com/dkoosis/beadwatch
 
 go 1.26.11
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	github.com/dkoosis/atomicfile v0.0.0-20260811102456-9091c28d4820
