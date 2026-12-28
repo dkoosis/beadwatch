@@ -8,12 +8,13 @@
 #
 # What it does, idempotent:
 #   1. Authors com.trixi.beadwatch.plist: beadwatch with NO arguments, its
-#      changed-only mode, every 600 s and at load. It has no WatchPaths: each
+#      changed-only mode, every 120 s and at load. It has no WatchPaths: each
 #      read takes bd's exclusive lock, and a run on every bead write made the
-#      sessions writing beads wait. The counts are a convenience and may be ten
-#      minutes old. EnvironmentVariables carry PATH (launchd's own has no
-#      homebrew or go bin dir), BD_COUNTS_PROJECTS_DIR, and
-#      BD_COUNTS_EXTRA_REPOS when set. beadwatch finds the repos itself.
+#      sessions writing beads wait. The counts are a convenience and may be two
+#      minutes old; strand calls them stale after twice this interval.
+#      EnvironmentVariables carry PATH (launchd's own has no homebrew or go bin
+#      dir), BD_COUNTS_PROJECTS_DIR, and BD_COUNTS_EXTRA_REPOS when set.
+#      beadwatch finds the repos itself.
 #   2. Rewrites and reloads only when the plist's content would change.
 #   3. Unloads and removes com.trixi.bd-counts.plist, the strand-era agent this
 #      one replaces.
@@ -108,7 +109,7 @@ build_new_plist() {
     printf '        <key>BD_COUNTS_EXTRA_REPOS</key>\n        <string>%s</string>\n' "$EXTRA_REPOS_RAW"
   fi
   printf '    </dict>\n'
-  printf '    <key>StartInterval</key>\n    <integer>600</integer>\n'
+  printf '    <key>StartInterval</key>\n    <integer>120</integer>\n'
   printf '    <key>RunAtLoad</key>\n    <true/>\n'
   printf '    <key>StandardErrorPath</key>\n    <string>%s</string>\n' "$LOG_PATH"
   printf '</dict>\n</plist>\n'

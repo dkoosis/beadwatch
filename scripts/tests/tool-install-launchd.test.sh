@@ -66,7 +66,7 @@ PA_COUNT="$(grep -c '<string>' <<<"$PA_BLOCK")"
 [ "$PA_COUNT" -eq 1 ] && ok "ProgramArguments has exactly one string (no arguments)" \
                        || bad "ProgramArguments has exactly one string" "found $PA_COUNT"
 lacks "--all" "$PA_BLOCK" "ProgramArguments never carries --all — bare invocation is changed-only mode"
-has "<integer>600</integer>" "$CONTENT" "StartInterval is 600"
+has "<integer>120</integer>" "$CONTENT" "StartInterval is 120"
 lacks "WatchPaths" "$CONTENT" "no bead write starts a run"
 has "$FHOME/.cache/cc-dashboard/beadwatch.log" "$CONTENT" "StandardErrorPath is the beadwatch log"
 has "/opt/homebrew/bin:/usr/local/bin:$FHOME/go/bin:/usr/bin:/bin" "$CONTENT" \
