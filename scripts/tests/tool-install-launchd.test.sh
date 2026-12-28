@@ -17,12 +17,7 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 TMP="$(cd "$TMP" && pwd -P)"   # canonicalize: macOS /var -> /private/var
 FHOME="$TMP/home"
 PROJDIR="$TMP/projects"
-mkdir -p "$FHOME" "$PROJDIR/repo-a/.beads" "$PROJDIR/repo-b/.beads" \
-         "$PROJDIR/no-beads-dir" "$PROJDIR/empty-beads/.beads"
-touch "$PROJDIR/repo-a/.beads/last-touched"
-touch "$PROJDIR/repo-b/.beads/metadata.json"
-# empty-beads/.beads exists but carries neither trigger file — must be excluded.
-# no-beads-dir has no .beads at all — must be excluded.
+mkdir -p "$FHOME" "$PROJDIR"
 
 NEW_PLIST="$FHOME/Library/LaunchAgents/com.trixi.beadwatch.plist"
 OLD_PLIST="$FHOME/Library/LaunchAgents/com.trixi.bd-counts.plist"
@@ -57,10 +52,6 @@ run_gobin() {
 echo "--check on a bare machine reports everything to do:"
 OUT="$(run --check)"; RC=$?
 [ "$RC" -eq 1 ] && ok "--check exits 1 before install" || bad "--check exits 1 before install" "got $RC"
-has "$PROJDIR/repo-a" "$OUT" "prints repo-a in the repo list it would watch"
-has "$PROJDIR/repo-b" "$OUT" "prints repo-b in the repo list it would watch"
-lacks "no-beads-dir" "$OUT" "a dir with no .beads is never listed"
-lacks "empty-beads" "$OUT" "a .beads dir with neither trigger file is never listed"
 has "missing or stale" "$OUT" "names the plist as not yet current"
 
 echo "install writes the plist and loads it:"
@@ -75,8 +66,8 @@ PA_COUNT="$(grep -c '<string>' <<<"$PA_BLOCK")"
 [ "$PA_COUNT" -eq 1 ] && ok "ProgramArguments has exactly one string (no arguments)" \
                        || bad "ProgramArguments has exactly one string" "found $PA_COUNT"
 lacks "--all" "$PA_BLOCK" "ProgramArguments never carries --all — bare invocation is changed-only mode"
-has "<integer>120</integer>" "$CONTENT" "StartInterval is 120"
-has "<integer>2</integer>" "$CONTENT" "ThrottleInterval is 2"
+has "<integer>600</integer>" "$CONTENT" "StartInterval is 600"
+lacks "WatchPaths" "$CONTENT" "no bead write starts a run"
 has "$FHOME/.cache/cc-dashboard/beadwatch.log" "$CONTENT" "StandardErrorPath is the beadwatch log"
 has "/opt/homebrew/bin:/usr/local/bin:$FHOME/go/bin:/usr/bin:/bin" "$CONTENT" \
     "EnvironmentVariables PATH carries homebrew, go/bin and the HOME-expanded path"
@@ -85,12 +76,6 @@ lacks "$FHOME/go/bin:/opt/homebrew" "$CONTENT" \
 has "<key>BD_COUNTS_PROJECTS_DIR</key>" "$CONTENT" "EnvironmentVariables carries the BD_COUNTS_PROJECTS_DIR key"
 has "<string>$PROJDIR</string>" "$CONTENT" "BD_COUNTS_PROJECTS_DIR is set to the discovered projects dir"
 lacks '<string>$HOME' "$CONTENT" "PATH is expanded at write time, not left as a literal \$HOME for launchd"
-has "$PROJDIR/repo-a/.beads/last-touched" "$CONTENT" "WatchPaths carries repo-a's real marker (last-touched)"
-has "$PROJDIR/repo-b/.beads/metadata.json" "$CONTENT" "WatchPaths carries repo-b's real marker (metadata.json, since repo-b has no last-touched)"
-WPN="$(awk '/<key>WatchPaths<\/key>/{f=1;next} f && /<\/array>/{exit} f && /<string>/' "$NEW_PLIST" | grep -c '<string>')"
-[ "$WPN" -eq 2 ] && ok "WatchPaths has exactly one entry per discovered repo, nothing else" \
-                  || bad "WatchPaths entry count" "found $WPN, want 2"
-
 echo "install loads the new agent through the stubbed launchctl:"
 has "bootstrap gui/$UIDNUM $NEW_PLIST" "$(cat "$LCLOG")" "launchctl bootstrap was called for the new plist"
 
@@ -183,19 +168,7 @@ has "no beadwatch binary at $TMP/nowhere/beadwatch" "$OUT11" "the refusal names 
 OUT12="$(run_gobin "$TMP/nowhere" --check)"; RC12=$?
 [ "$RC12" -eq 1 ] && ok "--check still reports rather than refusing" || bad "--check still reports" "got $RC12: $OUT12"
 
-echo "a config.yaml-only repo (loto's shape) is discovered and watched (sd-3wp.15):"
-mkdir -p "$PROJDIR/config-only/.beads"
-: > "$PROJDIR/config-only/.beads/config.yaml"   # no last-touched, no metadata.json
-rm -f "$NEW_PLIST"
-OUT13="$(run)"; RC13=$?
-[ "$RC13" -eq 0 ] && ok "install exits 0 with a config.yaml-only repo present" \
-                   || bad "install exits 0" "got $RC13: $OUT13"
-CONTENT_CO="$(cat "$NEW_PLIST" 2>/dev/null)"
-has "$PROJDIR/config-only" "$OUT13" "prints config-only in the repo list it would watch"
-has "$PROJDIR/config-only/.beads/config.yaml" "$CONTENT_CO" \
-    "WatchPaths carries config-only's real marker (config.yaml)"
-
-echo "BD_COUNTS_EXTRA_REPOS adds a repo outside PROJECTS_DIR entirely (chezmoi's shape, sd-3wp.15):"
+echo "BD_COUNTS_EXTRA_REPOS reaches the beadwatch process:"
 EXTRA="$TMP/extra-repo"
 mkdir -p "$EXTRA/.beads"
 : > "$EXTRA/.beads/metadata.json"
@@ -205,10 +178,7 @@ OUT14="$(HOME="$FHOME" BD_COUNTS_PROJECTS_DIR="$PROJDIR" BD_COUNTS_EXTRA_REPOS="
          PATH="$STUBBIN:$PATH" GOBIN="" bash "$SUT" 2>&1)"; RC14=$?
 [ "$RC14" -eq 0 ] && ok "install exits 0 with BD_COUNTS_EXTRA_REPOS set" \
                    || bad "install exits 0" "got $RC14: $OUT14"
-has "$EXTRA" "$OUT14" "prints the extra repo in the repo list it would watch"
-lacks "$MISSING_EXTRA" "$OUT14" "a non-repo path in BD_COUNTS_EXTRA_REPOS is dropped, not watched"
 CONTENT_EX="$(cat "$NEW_PLIST" 2>/dev/null)"
-has "$EXTRA/.beads/metadata.json" "$CONTENT_EX" "WatchPaths carries the extra repo's marker"
 has "<key>BD_COUNTS_EXTRA_REPOS</key>" "$CONTENT_EX" "EnvironmentVariables carries BD_COUNTS_EXTRA_REPOS"
 has "<string>$EXTRA:$MISSING_EXTRA</string>" "$CONTENT_EX" \
     "BD_COUNTS_EXTRA_REPOS is passed through verbatim so the beadwatch process re-checks it itself"

@@ -133,18 +133,17 @@ type Ref struct {
 }
 
 // source is the bd read surface a row derives from. *bd.Client satisfies it; tests
-// stub it. The four reads mirror exactly what strand's masthead pulse and station
+// stub it. The reads mirror exactly what strand's masthead pulse and station
 // bar compute from, so the cache and the live views share one derivation.
 type source interface {
 	List(ctx context.Context, opts bd.ListOpts) ([]bd.Issue, error)
-	Deps(ctx context.Context, ids ...string) ([]bd.DepEdge, error)
 	Stats(ctx context.Context) (bd.Stats, error)
 	EpicStatus(ctx context.Context) ([]bd.EpicStatus, error)
 	IssuePrefix(ctx context.Context) (string, error)
 }
 
 // computeRow derives one repo's row: the six buckets from bd reads folded through
-// insight.Lanes, plus the epic buckets and the what's-next pick. List/Deps/Stats are
+// insight.Lanes, plus the epic buckets and the what's-next pick. List and Stats are
 // load-bearing — an error fails the row so the caller keeps the last-good entry
 // rather than zeroing it. The epic-derived fields are best-effort: an EpicStatus read
 // failure degrades epics to nil and runs the cascade with no epic info, and a
@@ -154,13 +153,9 @@ func computeRow(ctx context.Context, src source, root string) (Row, error) {
 	if err != nil {
 		return Row{}, fmt.Errorf("list: %w", err)
 	}
-	ids := make([]string, len(issues))
+	var deps []bd.DepEdge
 	for i := range issues {
-		ids[i] = issues[i].ID
-	}
-	deps, err := src.Deps(ctx, ids...)
-	if err != nil {
-		return Row{}, fmt.Errorf("deps: %w", err)
+		deps = append(deps, issues[i].Dependencies...)
 	}
 	stats, err := src.Stats(ctx)
 	if err != nil {

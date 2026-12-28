@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/dkoosis/beadwatch/internal/bd"
@@ -89,10 +90,17 @@ type fakeSource struct {
 }
 
 func (f *fakeSource) List(context.Context, bd.ListOpts) ([]bd.Issue, error) {
-	return f.issues, f.err
+	issues := slices.Clone(f.issues)
+	for i := range issues { // as bd list gives them: each edge on the issue that depends
+		for _, d := range f.deps {
+			if d.IssueID == issues[i].ID {
+				issues[i].Dependencies = append(issues[i].Dependencies, d)
+			}
+		}
+	}
+	return issues, f.err
 }
-func (f *fakeSource) Deps(context.Context, ...string) ([]bd.DepEdge, error) { return f.deps, nil }
-func (f *fakeSource) Stats(context.Context) (bd.Stats, error)               { return f.stats, nil }
+func (f *fakeSource) Stats(context.Context) (bd.Stats, error) { return f.stats, nil }
 func (f *fakeSource) EpicStatus(context.Context) ([]bd.EpicStatus, error) {
 	return f.epics, f.epicsErr
 }

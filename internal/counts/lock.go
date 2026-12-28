@@ -17,7 +17,7 @@ import (
 const lockName = ".refresh.lock"
 
 // lockWait bounds how long a refresh waits for the holder. A wedged process must not
-// let launchd's every-minute fire pile up blocked refreshers forever; past the wait we
+// let launchd's scheduled runs pile up blocked refreshers forever; past the wait we
 // give up loudly instead of hanging. A var, not a const, so the timeout test can shrink
 // it rather than sleep for two minutes.
 var lockWait = 2 * time.Minute

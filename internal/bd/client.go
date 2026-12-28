@@ -4,7 +4,7 @@
 //
 // This is a deliberately narrow slice of strand's internal/bd (which is 1887
 // lines and mostly write verbs): only the four reads the counts derivation
-// runs — List, Deps, Stats, EpicStatus. No write verb (Update, Claim, Close,
+// runs — List, Stats, EpicStatus. No write verb (Update, Claim, Close,
 // Create, DepAdd, LabelAdd, Comment, Delete, …) comes along (bw-4wu Rules: "No
 // write verbs from strand's internal/bd come along").
 package bd
@@ -83,7 +83,10 @@ type Issue struct {
 	UpdatedAt       time.Time `json:"updated_at"`
 	DependencyCount int       `json:"dependency_count"`
 	DependentCount  int       `json:"dependent_count"`
-	CommentCount    int       `json:"comment_count"`
+	// Dependencies is what this issue depends on, every type. List carries it, so
+	// no reader needs `bd dep list`, which holds bd's exclusive lock for seconds.
+	Dependencies []DepEdge `json:"dependencies,omitempty"`
+	CommentCount int       `json:"comment_count"`
 	// Metadata holds bd's custom key/values — the human-gate's review_needed
 	// flag and the manual-rank order live here. bd emits numbers as JSON
 	// numbers, so a rank decodes into any as float64.
@@ -296,58 +299,6 @@ func (c *Client) EpicStatus(ctx context.Context) ([]EpicStatus, error) {
 		return nil, fmt.Errorf("parse bd epic status: %w", err)
 	}
 	return rows, nil
-}
-
-// Deps returns the dependency edges touching the given issue IDs (direction
-// "down": what each issue depends on). With no IDs it returns nil — bd needs
-// at least one. Callers pass the full ID set to fetch the whole graph and
-// filter by Type themselves.
-//
-// bd's `dep list --json` has two output shapes: with several IDs it emits
-// flat edge records ({issue_id, depends_on_id, type}); with exactly one ID it
-// emits the dependency *issues* instead. decodeEdges handles both so a
-// one-issue query still yields edges.
-func (c *Client) Deps(ctx context.Context, ids ...string) ([]DepEdge, error) {
-	if len(ids) == 0 {
-		return nil, nil
-	}
-	out, err := c.run(ctx, append([]string{"dep", "list", "--json"}, ids...)...)
-	if err != nil {
-		return nil, err
-	}
-	return decodeEdges(out, ids)
-}
-
-// decodeEdges parses `dep list --json` in either shape. The flat batch shape
-// has issue_id/depends_on_id; the single-ID shape returns dependency issues,
-// which we turn into edges from the one queried ID. An empty array (no deps)
-// yields nil.
-func decodeEdges(out []byte, ids []string) ([]DepEdge, error) {
-	trimmed, err := trimForDecode(out)
-	if trimmed == nil || err != nil {
-		return nil, err
-	}
-	var rows []struct {
-		IssueID        string `json:"issue_id"`
-		DependsOnID    string `json:"depends_on_id"`
-		Type           string `json:"type"`
-		ID             string `json:"id"`              // single-ID shape: the dependency issue
-		DependencyType string `json:"dependency_type"` // single-ID shape
-	}
-	if err := json.Unmarshal(trimmed, &rows); err != nil {
-		return nil, fmt.Errorf("parse bd dep list: %w", err)
-	}
-	edges := make([]DepEdge, 0, len(rows))
-	for _, r := range rows {
-		switch {
-		case r.IssueID != "" && r.DependsOnID != "":
-			edges = append(edges, DepEdge{IssueID: r.IssueID, DependsOnID: r.DependsOnID, Type: DepType(r.Type)})
-		case r.ID != "" && len(ids) == 1:
-			// Single-ID query: the row is a dependency of the one queried issue.
-			edges = append(edges, DepEdge{IssueID: ids[0], DependsOnID: r.ID, Type: DepType(r.DependencyType)})
-		}
-	}
-	return edges, nil
 }
 
 // decodeIssues parses bd's JSON. List-style commands emit an array. bd reports

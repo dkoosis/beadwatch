@@ -314,9 +314,6 @@ func (s *callCountingSource) List(context.Context, bd.ListOpts) ([]bd.Issue, err
 	*s.calls++
 	return []bd.Issue{s.rows[i]}, nil
 }
-func (s *callCountingSource) Deps(context.Context, ...string) ([]bd.DepEdge, error) {
-	return nil, nil
-}
 func (s *callCountingSource) Stats(context.Context) (bd.Stats, error) { return bd.Stats{}, nil }
 func (s *callCountingSource) EpicStatus(context.Context) ([]bd.EpicStatus, error) {
 	return nil, nil
@@ -650,9 +647,6 @@ func (s *selfChurningSource) List(context.Context, bd.ListOpts) ([]bd.Issue, err
 	_ = os.WriteFile(s.manifest, []byte("root-chunk"), 0o644) // same bytes...
 	_ = os.Chtimes(s.manifest, time.Now(), time.Now())        // ...fresh mtime: the self-churn
 	return []bd.Issue{{ID: "x", Status: bd.StatusOpen}}, nil
-}
-func (s *selfChurningSource) Deps(context.Context, ...string) ([]bd.DepEdge, error) {
-	return nil, nil
 }
 func (s *selfChurningSource) Stats(context.Context) (bd.Stats, error) { return bd.Stats{}, nil }
 func (s *selfChurningSource) EpicStatus(context.Context) ([]bd.EpicStatus, error) {

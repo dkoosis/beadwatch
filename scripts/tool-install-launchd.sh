@@ -4,38 +4,17 @@
 #
 # WHY: beadwatch replaces strand as the writer of counts.json (design:
 # ~/Projects/kg/Project/beadwatch/specs/beadwatch-design.md, decision nug
-# 477486825755). The plist that wakes it needs a WatchPaths entry per repo
-# with a .beads dir — a list that changes as repos come and go — so it is
-# authored here rather than hand-maintained. Pattern and --check/repair split
-# copied from sdlc's scripts/tool-install-hooks.sh.
+# 477486825755).
 #
 # What it does, idempotent:
-#   1. Discovers every directory directly under $BD_COUNTS_PROJECTS_DIR
-#      (default ~/Projects) holding .beads/last-touched, .beads/metadata.json,
-#      or a bare .beads/config.yaml (a server/remote-backed store — loto's
-#      shape: no local store file is ever written there, sd-3wp.15) — plus
-#      any repo named in $BD_COUNTS_EXTRA_REPOS (colon-separated repo roots,
-#      each checked before being watched) for a bd repo that lives outside
-#      PROJECTS_DIR's one-level scan entirely (chezmoi's dotfiles checkout at
-#      ~/.local/share/chezmoi is the known case).
-#   2. Authors com.trixi.beadwatch.plist: ProgramArguments ~/go/bin/beadwatch
-#      with NO arguments — bare invocation is beadwatch's changed-only mode
-#      (internal/counts/refresh.go's modeChanged: skips any repo whose
-#      .beads mtime is unchanged). A WatchPaths wake fires with --all's
-#      unconditional sweep of every discovered repo measured at ~2.4 min on
-#      this machine's 23 repos — too slow for a bd write to reach counts.json
-#      inside the 10s AC, and the wrong mode for a per-repo wake signal
-#      anyway. EnvironmentVariables PATH (launchd's own PATH has no homebrew or
-#      go bin dir, and bd lives in one of those), BD_COUNTS_PROJECTS_DIR, and
-#      BD_COUNTS_EXTRA_REPOS when set (so the beadwatch process's own
-#      discover() re-checks the same extra repos every run, not just at
-#      install time) — one WatchPaths entry per discovered repo's real marker
-#      file (last-touched, else metadata.json, else config.yaml),
-#      StartInterval 120, ThrottleInterval 2, RunAtLoad, stderr to
-#      ~/.cache/cc-dashboard/beadwatch.log. Rewrites the file only when its
-#      content would change — in practice that means only when the discovered
-#      repo set changed, since everything else here is fixed. (bootout+bootstrap
-#      only fire on an actual rewrite, so a no-op run never touches launchd.)
+#   1. Authors com.trixi.beadwatch.plist: beadwatch with NO arguments, its
+#      changed-only mode, every 600 s and at load. It has no WatchPaths: each
+#      read takes bd's exclusive lock, and a run on every bead write made the
+#      sessions writing beads wait. The counts are a convenience and may be ten
+#      minutes old. EnvironmentVariables carry PATH (launchd's own has no
+#      homebrew or go bin dir), BD_COUNTS_PROJECTS_DIR, and
+#      BD_COUNTS_EXTRA_REPOS when set. beadwatch finds the repos itself.
+#   2. Rewrites and reloads only when the plist's content would change.
 #   3. Unloads and removes com.trixi.bd-counts.plist, the strand-era agent this
 #      one replaces.
 #   4. Refuses to touch either plist path if a file already sits there with a
@@ -53,6 +32,7 @@ set -euo pipefail
 
 HOME_DIR="${HOME:?HOME must be set}"
 PROJECTS_DIR="${BD_COUNTS_PROJECTS_DIR:-$HOME_DIR/Projects}"
+EXTRA_REPOS_RAW="${BD_COUNTS_EXTRA_REPOS:-}"
 LAUNCH_AGENTS_DIR="$HOME_DIR/Library/LaunchAgents"
 NEW_LABEL="com.trixi.beadwatch"
 OLD_LABEL="com.trixi.bd-counts"
@@ -61,7 +41,7 @@ OLD_PLIST="$LAUNCH_AGENTS_DIR/$OLD_LABEL.plist"
 # Go installs to GOBIN when it is set, and only otherwise to $HOME/go/bin. dk's
 # second laptop sets GOBIN=/usr/local/bin (dotfiles 432305a converged user-
 # installed utilities there), so a hardcoded ~/go/bin names a binary that is not
-# on that machine — and launchd then fails silently every 120s, leaving
+# on that machine — and launchd then fails silently every run, leaving
 # counts.json unwritten with nothing on screen to say why (bw-q62). `go` can be
 # absent from a stripped PATH, so both legs fall back.
 GOBIN_DIR="$(command -v go >/dev/null 2>&1 && go env GOBIN 2>/dev/null || true)"
@@ -99,77 +79,11 @@ command -v plutil    >/dev/null 2>&1 || { echo "tool-install-launchd: plutil req
 command -v launchctl >/dev/null 2>&1 || { echo "tool-install-launchd: launchctl required" >&2; exit 2; }
 
 # Refuse to author a plist naming a binary that is not there — that is the
-# silent-every-120s failure of bw-q62, and it costs nothing to catch here.
+# silent-every-run failure of bw-q62, and it costs nothing to catch here.
 # --check is exempt: its job is to report what is missing, not to require it.
 if [ "$CHECK" -eq 0 ] && [ ! -x "$BEADWATCH_BIN" ]; then
   echo "tool-install-launchd: no beadwatch binary at $BEADWATCH_BIN — run 'make install' first" >&2
   exit 2
-fi
-
-# --- discover repos ----------------------------------------------------------
-# Direct children only — matches the shape of the bd-counts template plist
-# this replaces (one WatchPaths entry per top-level ~/Projects dir). A repo is
-# any dir carrying .beads/last-touched, .beads/metadata.json (both the
-# embedded-Dolt shapes), OR .beads/config.yaml (a server/remote-backed store —
-# loto's shape: no local store file is ever written there, sd-3wp.15) —
-# matching internal/counts/refresh.go's isBeadsRepo.
-is_beads_repo() {
-  [ -f "$1/.beads/last-touched" ] || [ -f "$1/.beads/metadata.json" ] || [ -f "$1/.beads/config.yaml" ]
-}
-# repo_marker <dir> — the one existing marker file under <dir>/.beads, in the
-# same preference order as is_beads_repo, for a WatchPaths entry that actually
-# exists on disk.
-repo_marker() {
-  if   [ -f "$1/.beads/last-touched" ]; then printf '%s\n' "$1/.beads/last-touched"
-  elif [ -f "$1/.beads/metadata.json" ]; then printf '%s\n' "$1/.beads/metadata.json"
-  else printf '%s\n' "$1/.beads/config.yaml"
-  fi
-}
-discover_repos() {
-  [ -d "$PROJECTS_DIR" ] || return 0
-  find "$PROJECTS_DIR" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | while IFS= read -r d; do
-    is_beads_repo "$d" && printf '%s\n' "$d"
-  done | sort
-}
-REPOS=()
-while IFS= read -r _r; do
-  [ -n "$_r" ] && REPOS+=("$_r")
-done < <(discover_repos)
-# Repos outside PROJECTS_DIR's one-level scan entirely — chezmoi's dotfiles
-# checkout at ~/.local/share/chezmoi is the known case (sd-3wp.15). Named via
-# BD_COUNTS_EXTRA_REPOS (colon-separated repo roots, each checked before being
-# added so a stale/mistyped entry is dropped rather than watched as broken).
-# already_listed <path> — true when <path> is already in REPOS, so an extra
-# entry that also sits under PROJECTS_DIR is not watched (and refreshed)
-# twice. Mirrors the slices.Contains guard in refresh.go's discover(). The
-# count check guards the expansion: under `set -u`, bash 3.2 errors on
-# "${REPOS[@]}" when the array is empty (macOS ships bash 3.2).
-already_listed() {
-  [ "${#REPOS[@]}" -gt 0 ] || return 1
-  local _r
-  for _r in "${REPOS[@]}"; do
-    [ "$_r" = "$1" ] && return 0
-  done
-  return 1
-}
-EXTRA_REPOS_RAW="${BD_COUNTS_EXTRA_REPOS:-}"
-if [ -n "$EXTRA_REPOS_RAW" ]; then
-  _old_ifs="$IFS"; IFS=':'
-  for _er in $EXTRA_REPOS_RAW; do
-    IFS="$_old_ifs"
-    [ -n "$_er" ] || continue
-    if is_beads_repo "$_er" && ! already_listed "$_er"; then
-      REPOS+=("$_er")
-    fi
-  done
-  IFS="$_old_ifs"
-fi
-
-echo "repos to watch (under $PROJECTS_DIR):"
-if [ "${#REPOS[@]}" -eq 0 ]; then
-  echo "  (none found)"
-else
-  for _r in "${REPOS[@]}"; do printf '  - %s\n' "$_r"; done
 fi
 
 # plist_label <file> — the Label key, or empty if the file is absent/unreadable.
@@ -178,7 +92,7 @@ plist_label() {
   plutil -extract Label raw -o - "$1" 2>/dev/null || true
 }
 
-# build_new_plist <repo>... — the exact bytes this script wants at $NEW_PLIST.
+# build_new_plist — the exact bytes this script wants at $NEW_PLIST.
 build_new_plist() {
   printf '<?xml version="1.0" encoding="UTF-8"?>\n'
   printf '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
@@ -194,23 +108,13 @@ build_new_plist() {
     printf '        <key>BD_COUNTS_EXTRA_REPOS</key>\n        <string>%s</string>\n' "$EXTRA_REPOS_RAW"
   fi
   printf '    </dict>\n'
-  printf '    <key>WatchPaths</key>\n    <array>\n'
-  for _r in "$@"; do
-    printf '        <string>%s</string>\n' "$(repo_marker "$_r")"
-  done
-  printf '    </array>\n'
-  printf '    <key>StartInterval</key>\n    <integer>120</integer>\n'
+  printf '    <key>StartInterval</key>\n    <integer>600</integer>\n'
   printf '    <key>RunAtLoad</key>\n    <true/>\n'
   printf '    <key>StandardErrorPath</key>\n    <string>%s</string>\n' "$LOG_PATH"
-  printf '    <key>ThrottleInterval</key>\n    <integer>2</integer>\n'
   printf '</dict>\n</plist>\n'
 }
 
-if [ "${#REPOS[@]}" -gt 0 ]; then
-  desired="$(build_new_plist "${REPOS[@]}")"
-else
-  desired="$(build_new_plist)"
-fi
+desired="$(build_new_plist)"
 
 # --- 1. com.trixi.beadwatch.plist --------------------------------------------
 echo "$NEW_LABEL:"
@@ -222,15 +126,15 @@ else
   current=""
   [ -f "$NEW_PLIST" ] && current="$(cat "$NEW_PLIST")"
   if [ "$current" = "$desired" ]; then
-    ok "$NEW_PLIST current (${#REPOS[@]} repo(s) watched)"
+    ok "$NEW_PLIST current"
     new_written=0
   elif [ "$CHECK" -eq 1 ]; then
-    todo "$NEW_PLIST missing or stale — WatchPaths set would change"
+    todo "$NEW_PLIST missing or stale"
     new_written=0
   else
     mkdir -p "$LAUNCH_AGENTS_DIR" "$(dirname "$LOG_PATH")"
     printf '%s' "$desired" > "$NEW_PLIST"
-    ok "$NEW_PLIST written (${#REPOS[@]} repo(s) watched)"
+    ok "$NEW_PLIST written"
     new_written=1
   fi
 fi
