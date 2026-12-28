@@ -196,8 +196,7 @@ func nextPending(m mode, mtimeChanged bool, err error) bool {
 }
 
 // discover returns every repo root under projects with a real .beads workspace,
-// plus any BD_COUNTS_EXTRA_REPOS entries (sd-3wp.15) — matching the shell's
-// discovery (tool-install-launchd.sh's discover_repos). Every root is canonical
+// plus any BD_COUNTS_EXTRA_REPOS entries (sd-3wp.15). Every root is canonical
 // (bw-55b): ReadDir names are already on-disk spellings, so canonicalizing the scan
 // dir once covers the whole scan.
 func discover(projects string) []string {
